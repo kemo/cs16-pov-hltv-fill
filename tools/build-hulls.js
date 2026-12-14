@@ -107,6 +107,10 @@ export function playData(bsp) {
       return { kind: e.classname === 'func_button' ? 'use' : 'touch', target: e.target, mins: bm.mins, maxs: bm.maxs };
     }),
     bombRadius: Number(parameters?.bombradius) || 500,
+    // The other goals of the level, for the end of the round time (round.js timeOut).
+    hostages: bsp.entities.filter((e) => e.classname === 'hostage_entity').length,
+    escapeZones: bsp.entities.filter((e) => e.classname === 'func_escapezone').length,
+    vipZones: bsp.entities.filter((e) => e.classname === 'func_vip_safetyzone').length,
     // The lamps that glow (env_glow, and an env_sprite that draws a glow): where, how large and in what colour.
     glows: bsp.entities.filter((e) => (e.classname === 'env_glow' || e.classname === 'env_sprite') && /glow|flare/.test(e.model ?? '') && e.origin).map((e) => ({
       origin: vector(e.origin), scale: Number(e.scale ?? 1) || 1, color: e.rendercolor && e.rendercolor !== '0 0 0' ? vector(e.rendercolor) : [255, 255, 255],

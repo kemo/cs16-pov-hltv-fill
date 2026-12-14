@@ -497,6 +497,8 @@ function packetEntities(r, state, on, delta) {
   if (delta) {
     const sequence = r.u8();
     from = state.history.get(sequence);
+    // A live session (state.strict) holds the full sequence of each set: a set 256 packets older in the slot is no base.
+    if (from && state.strict && from.sequence !== state.sequence - ((state.sequence - sequence) & 0xff)) from = undefined;
     if (!from) {
       state.deltaMisses++;
       from = state.entities;
@@ -555,6 +557,7 @@ function packetEntities(r, state, on, delta) {
   }
   br.end();
 
+  next.sequence = state.sequence;
   state.entities = next;
   state.history.set(state.sequence & 0xff, next);
   on.entities?.(next, state);

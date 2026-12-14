@@ -26,3 +26,13 @@ test('a row without its estimates keeps its time and the samples of the demo', (
   const plain = [0.7, ...real];
   assert.equal(rowWithoutEstimates(plain), plain);
 });
+
+test('the rows with the estimates stay apart as fillPaths, out of JSON and out of the samples', () => {
+  const real = [1, 10, 20, 30, 900, 4];
+  const estimate = [2, 50, 60, 70, 0, ESTIMATE | (900 << 4)];
+  const rows = [[0, ...real, ...estimate], [0.1, ...real]];
+  const tl = withoutEstimates({ version: 8, fill: { version: 8 }, samples: rows });
+  assert.equal(tl.fillPaths.samples, rows);
+  assert.equal(tl.fillPaths.version, 8);
+  assert.equal(JSON.parse(JSON.stringify(tl)).fillPaths, undefined);
+});

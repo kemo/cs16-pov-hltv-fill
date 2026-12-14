@@ -12,6 +12,7 @@ import { navOf } from '../build-nav.js';
 import { readBsp } from './bsp.js';
 import { writeNav } from '../../src/shared/game/nav.js';
 import { isCs16 } from '../../src/shared/cs16.js';
+import { sameWallsOf } from '../../src/shared/same-walls.js';
 
 const levels = new Map();
 
@@ -72,12 +73,9 @@ export function levelFit(timeline, level) {
   return seen ? inSet / seen : 1;
 }
 
-// A map that the player holds only under another name, with the same walls.
-const SAME_WALLS = { de_clan1_mill: 'de_cpl_mill' };
-
 /** The map whose level serves a timeline: its own, else for a POV demo the map of the same walls (levelFit judges it). */
 export function levelMapOf(timeline, assets = 'assets') {
-  const other = SAME_WALLS[timeline.map];
+  const other = sameWallsOf(timeline.map);
   if (!other || timeline.source?.kind !== 'pov' || existsSync(`${assets}/levels/${timeline.map}.hull.bin`)) return timeline.map;
   return other;
 }

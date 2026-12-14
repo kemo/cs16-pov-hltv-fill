@@ -20,10 +20,14 @@ export function rowWithoutEstimates(row) {
 
 /**
  * The timeline with the samples of the demo only. Changes `timeline` in place and returns it; a timeline with no
- * estimates comes back untouched. The weapon and animation rows of the fill stay: they judge nobody.
+ * estimates comes back untouched. The weapon and animation rows of the fill stay: they judge nobody. The rows with
+ * the estimates stay apart in `fillPaths` (not enumerable), for a replayed player that the recorder lost to walk on
+ * (demo-round.js path) and never as a sample.
  */
 export function withoutEstimates(timeline) {
   if (!timeline?.fill) return timeline;
+  const fillPaths = { version: timeline.version, samplesSpans: timeline.samplesSpans, samples: timeline.samples };
+  Object.defineProperty(timeline, 'fillPaths', { value: fillPaths, enumerable: false, configurable: true, writable: true });
   timeline.samples = timeline.samples.map(rowWithoutEstimates);
   delete timeline.fill;
   delete timeline.estimates;
