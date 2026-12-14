@@ -21,6 +21,10 @@ timeline of 7 and before has coarser angles and no punch on its shots (section 3
   its snapshot: the server time (svc_time) plus the median of (frame time - server time) over the last 101
   frames (`src/snapshot-clock.js`). The proxy writes frames in bunches, so on the frame clock positions jump and
   then wait: on ripy-2, 2.1 % of the steps ran faster than 1000 units a second, and 0.18 % do on this clock.
+  The proxy of a CS 1.6 demo shows a headshot in slow motion: `svc_timescale` 0.5 for about 3.5 s, in which the frame
+  clock of a demo that the proxy wrote runs at twice the speed of the server (one of a viewer's client runs on). The
+  server time is stretched with it before the median, or the messages come up to 3 s after the positions (6.3% of the
+  HLTV deaths of 48 demos with the builds before 2026-12-12, 0.2% now).
   A snapshot whose server time is ahead of its frame by more than 0.1 s is a glitch and gets no row.
 
 ## 3. Fields
@@ -40,11 +44,17 @@ timeline of 7 and before has coarser angles and no punch on its shots (section 3
 | `bombs` | `{t, kind: planted, defused, exploded}` | TextMsg, SendAudio |
 | `scores` | `{t, team, score}` | TeamScore |
 | `cues` | `[t, primary, secondary, flags]` | `svc_director` DRC_CMD_EVENT |
+| `slow` | `[t, speed]` at each change: the slow motions of the proxy (HLTV only) | `svc_timescale` |
+| `watching` | `[t, spectators]`: how many people watched the broadcast live, over all its proxies (HLTV only) | `svc_director` DRC_CMD_STATUS |
+| `hp` | `[t, entity, health]`, entity 0 for all players: of each player in an HLTV demo of CS 1.6, of the recorder in a POV demo. `healthOf()` takes it before its estimate (`src/shared/told.js`) | HLTV, Health |
+| `fov` | `[t, entity, field of view]`, the same way; `zoomTimeline()` takes it | HLTV, SetFOV |
+| `hud` | `[t, recorder, kind, ...values]`: `armor` (points, helmet 0 or 1), `clip` (weapon key, rounds), `money`, `fade` (duration, hold, flags, r, g, b, alpha). The rest of the recorder's own screen (POV only). While the recorder is dead and watches a player, the server sends it the scope and the weapon of that player: no row of `hp`, `fov`, `hud` and `viewAnims` comes from that time | Battery, ArmorType, CurWeapon, Money, ScreenFade |
+| `viewAnims` | `[t, recorder, sequence]`: each start of a sequence of the weapon in the recorder's hand (POV only) | frame type 7, `svc_weaponanim` |
 | `views` | `[t, x, y, yaw, z, pitch]`: the camera of a POV recording (the eye of its recorder, or of the player that a dead recorder or a spectator watches). A row of an older build ends at the yaw | frame demo info |
 | `eyes` | `[t, x, y, z]`: the point of the recorder's set, at each change (POV only) | `svc_clientdata`, `serverEye()` |
 | `radar` | `[t, entity, x, y, z]` of a teammate (POV only) | Radar |
 | `fires` | `[t, entity, x, y, z, yaw, pitch]` of a shot by a player outside the packet (POV only) | `svc_event` of a weapon |
-| `estimates` | `{entity, t0, t1, kind}`: the spans of the fill (a filled POV timeline, spec 14) | `src/fill/fill.js` |
+| `estimates` | `{entity, t0, t1, kind}`: the spans of the fill (a filled POV timeline, spec 14). `kind`: `start`, `end`, `both` (open at that side), `between` (two seen places), `hint`, `bridge` (over a gap of the walk graph), `straight` | `src/fill/fill.js` |
 | `fill` | `{version, ways, guided, relaxed, straight, seen, lag}` (a filled POV timeline) | `src/fill/fill.js` |
 | `chat` | `{t, entity, team, name, text, dead, spectator, teamOnly}` | SayText |
 | `board` | `[t, entity, frags, deaths]` | ScoreInfo |
@@ -57,11 +67,11 @@ timeline of 7 and before has coarser angles and no punch on its shots (section 3
 | `decals` | `[t, x, y, z, index]`: TE_WORLDDECAL and TE_DECAL (+256 for the HIGH ones); blood and scorch | `timeline.js` |
 | `kits` | `[t, entity, 1 or 0]`: the defuse kit on a CT's model (body 1) | `timeline.js` |
 | `grenades` | `{kind: he, flash or smoke, owner, t0, burst, t1, x, y, z, path: [[t, x, y, z]]}` | `world.js` |
-| `bombSpots` | `{kind: planted or dropped, t0, t1, x, y, z}` | `w_c4`, `w_backpack` entities |
+| `bombSpots` | `{kind: planted or dropped, t0, t1, x, y, z}` | `w_c4`, `w_backpack` entities; a plant with no entity gets the place of its first beep (`withPlantedSpots()` of `src/shared/bomb.js`; the TV page does the same for an older timeline) |
 | `ground` | `{item, t0, t1, x, y}` | `w_*` weapon entities |
 | `skins` | `[t, entity, model name]` | `\model\` of userinfo |
 | `anims` | `[t, entity, sequence, gaitsequence]` | entity state |
-| `soundNames`, `sounds` | names; `[t, name index, entity, x, y, z, volume, attenuation x 100]` | `svc_sound` |
+| `soundNames`, `sounds` | names; `[t, name index, entity, x, y, z, volume, attenuation x 100]`. The recorder's own steps of a POV demo stand at (0, 0, 0), which means the place of the entity: the server sends them to everybody else | `svc_sound`, frame type 8 |
 | `shots` | `[t, entity, weapon, bparam1, punch x, punch y, spread x, spread y]` (version 8) | `svc_event` of `events/<weapon>.sc`; a POV recorder's own: event frames (type 6) |
 | `radio` | `[t, sender, code]` such as `%!MRAD_BOMBPL` | SendAudio |
 | `effects` | `[t, kind, x, y, z, sprite, a, b]` | `svc_temp_entity`, `createsmoke` events |
@@ -166,8 +176,15 @@ cache.
 at build time and pass it in; the browser never does. A timeline with another stamp, or with none (all 559
 built before 2026-11-16), was built by older code: compare the stamp to find the timelines that a fix needs to
 rebuild. The Warcraft III timelines carry `builder` of `src/w3g/timeline.js` the same way. A cut of built
-timelines (`tools/cut-dead-air.js`) keeps the stamp that they have. `TIMELINE_VERSION` stays 8: the page reads
-none of these fields.
+timelines (`tools/cut-dead-air.js`) keeps the stamp that they have. The page reads none of these fields.
+
+The hash also moves with code that changes no timeline (the decoder serves the client of the game server too), so
+`source.revision` (`BUILDER_REVISION` of `src/timeline.js`) says what a timeline holds. A person raises it with
+each change that a built timeline needs. A timeline with no revision is older than the list:
+
+| Revision | What a rebuild brings |
+|----------|-----------------------|
+| 1 | `hp`, `fov`, `hud`, `viewAnims`, `watching`, the recorder's own steps in `sounds`, the slow motion clock (`slow`), one row for each plant, the bomb's place on maps with more than 256 entities, the end of a last round with no end |
 
 ## 3b. Dead air and the tail
 
@@ -178,8 +195,9 @@ Code: `src/dead-air.js`, `tools/import-demos.js`, `tools/cut-dead-air.js`. Test:
 - The import cuts the tail (`cutTail()`): the timeline ends `TAIL` (15) seconds after the end of the play. The
   play ends with the round of the last kill, bomb or fight (a shot while 4 players fire within 30 s), or with
   such a time in the 5 s after that round's end. An idle round has a winner too (`Target_Saved`), so a won round
-  alone is no play, and nor is one player who shoots at a wall after the match. Without a kill, or when the demo stops
-  inside the round of its last kill, only the rows after the last row plus `MARGIN` go.
+  alone is no play, and nor is one player who shoots at a wall after the match. When the demo stops inside the
+  round of its last kill, the round ends by its clock, 45 s after its plant, or with the next round. Without a kill,
+  only the rows after the last row plus `MARGIN` go.
 - Then the dead air (`cutDeadAir()`): a still world of more than 30 s between two times of play plays as 2 s. The
   squeeze keeps one row of `samples` and `views` for each time.
 - `cuts` holds `[t, seconds removed]` for each cut, the tail too; `movedTime()` moves a time of the old clock

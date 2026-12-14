@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ESTIMATE, FILL_VERSION, fillTimeline, handsOf, pace, posesOf } from '../src/fill/fill.js';
+import { ESTIMATE, FILL_VERSION, fillTimeline, handsOf, lagOf, pace, posesOf } from '../src/fill/fill.js';
 import { readVis } from '../src/fill/vis.js';
 import { gridNav, twoRoomBsp } from './fill-world.js';
 
@@ -148,6 +148,41 @@ test('a dead player gets no estimate after its kill', () => {
   const out = fillTimeline(timeline((t) => (t <= 1 ? [sample(2, 96 + t * 32, 32)] : []), { kills }), level());
   assert.ok(rowOf(out.samples[25], 2));
   assert.equal(rowOf(out.samples[35], 2), null);
+});
+
+test('the scoreboard and the body end a life that no death notice ends: the bomb, a fall, a demo that starts later', () => {
+  const gone = (t) => (t <= 1 ? [sample(2, 96 + t * 32, 32)] : []);
+  const board = fillTimeline(timeline(gone, { attribs: [[0, 2, 0], [3, 2, 1]] }), level());
+  assert.ok(rowOf(board.samples[25], 2));
+  assert.equal(rowOf(board.samples[35], 2), null);
+  const body = fillTimeline(timeline(gone, { corpses: [[3, 2, 128, 32, 0, 0, 101, 'terror', 'T']] }), level());
+  assert.ok(rowOf(body.samples[25], 2));
+  assert.equal(rowOf(body.samples[35], 2), null);
+});
+
+test('a late body of a death that only the scoreboard has does not end the life of the next round', () => {
+  // Player 2 dies of the bomb at 0.5 s (no death notice), a round starts at 1 s, and its body comes at 2 s.
+  const walk = (t) => (t >= 1 && t <= 1.5 ? [sample(2, 96 + (t - 1) * 64, 32)] : t >= 5 ? [sample(2, 128 - (t - 5) * 32, 32)] : []);
+  const rounds = [{ t: 0, kind: 'start', seconds: 5 }, { t: 0.6, kind: 'end' }, { t: 1, kind: 'start', seconds: 5 }];
+  const out = fillTimeline(timeline(walk, { rounds, attribs: [[0, 2, 0], [0.5, 2, 1], [0.95, 2, 0]], corpses: [[2, 2, 96, 32, 0, 0, 101, 'terror', 'T']] }), level());
+  assert.ok(rowOf(out.samples[30], 2), 'an estimate at 3 s');
+});
+
+test('the recorder gets an estimate only for a moment of lost packets', () => {
+  const tl = timeline(walker, { rounds: [{ t: 0, kind: 'start', seconds: 1 }] });
+  const hidden = (t) => t < 2 || (t > 3 && t < 3.6);
+  tl.samples = tl.samples.map((row) => (hidden(row[0]) ? [row[0], ...row.slice(7)] : row));
+  const out = fillTimeline(tl, level({ spawns: [{ side: 'CT', origin: [0, 64, 0] }] }));
+  const estimated = out.samples.filter((row) => (rowOf(row, 1)?.[5] ?? 0) & ESTIMATE).map((row) => row[0]);
+  assert.deepEqual([estimated[0], estimated.at(-1)], [3.1, 3.5]);
+});
+
+test('the own steps of the recorder, which have no place in their row, do not move the clock of the hints', () => {
+  const runner = () => Array.from({ length: 121 }, (_, k) => [k / 20, k * 12.5, 0, 0]);
+  const tracks = new Map([[1, runner()], [2, runner()]]);
+  const steps = [];
+  for (let t = 0.5; t < 5.5; t += 0.1) steps.push([t + 0.1, 0, 2, t * 250, 0, 0, 128, 80], ...[0, 0.02, 0.04].map((d) => [t + 0.1 + d, 0, 1, 0, 0, 0, 128, 80]));
+  assert.equal(lagOf({ sounds: steps }, tracks, [true]), 0.1);
 });
 
 test('an HLTV timeline and a filled timeline come back as they are', () => {

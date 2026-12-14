@@ -6,8 +6,8 @@ const BRIDGE_SPEED = 600;
 const BRIDGE_TIME = 1.5;
 
 /**
- * Replaces spikes in the tracks of living players: a run of 1 to 6 samples (a third of a second) far from both its neighbours, while
- * the neighbours themselves are a plausible step apart. Some servers send a player to an old or a zero position
+ * Replaces spikes in the tracks of living players: a run of 1 to MAX_RUN samples far from both its neighbours, while the
+ * neighbours themselves are a plausible step apart. Some servers send a player to an old or a zero position
  * for a frame (anti-wallhack plugins of 2002); a real teleport, such as a respawn, does not come back, so it
  * stays. The run takes the line between its neighbours. `samples` is changed in place and returned.
  */

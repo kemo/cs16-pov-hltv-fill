@@ -3,6 +3,7 @@
 
 import { retimed } from './join.js';
 import { ESTIMATE } from './shared/estimates.js';
+import { roundStarts } from './shared/round-starts.js';
 
 /** Seconds without play that make a stretch dead air. */
 export const QUIET = 30;
@@ -17,6 +18,12 @@ const POST_ROUND = 5;
 // Players who fire within BUSY_SECONDS of a shot to make it a fight.
 const BUSY = 4;
 const BUSY_SECONDS = 30;
+
+// Seconds between the end of a freeze time and the row of the round's clock, at most.
+const CLOCK_SLACK = 2;
+// The fuse of a bomb: the default of mp_c4timer, and matches play with less.
+const C4_LONGEST = 45;
+const BOMB_ROWS = new Set(['planted', 'defused', 'exploded']);
 
 const PLAY = ['kills', 'shots', 'anims', 'sounds', 'rounds', 'bombs'];
 const NOT_TIMED = new Set(['players', 'soundNames']);
@@ -86,8 +93,9 @@ function busyShots(shots) {
 
 /**
  * The end of the play: the end of the round of the last kill, bomb or busy shot (`busyShots()`), or that time
- * itself when it came in the POST_ROUND seconds after the round's end. Null without a kill, or when that round has
- * no end (the demo stops inside it). An idle round has a winner too (Target_Saved), so a won round alone is no play.
+ * itself when it came in the POST_ROUND seconds after the round's end. A round with no end (the demo stops inside it)
+ * ends by its clock (`clockEnd()`). Null without a kill or a round. An idle round has a winner too (Target_Saved), so a
+ * won round alone is no play.
  */
 export function playEnd(tl) {
   if (!(tl.kills ?? []).length) return null;
@@ -96,7 +104,21 @@ export function playEnd(tl) {
   const rounds = tl.rounds ?? [];
   const start = Math.max(last - POST_ROUND, ...rounds.filter((r) => r.kind === 'start' && r.t <= last).map(tOf));
   const end = rounds.find((r) => r.kind === 'end' && r.t >= start);
-  return end ? Math.max(end.t, last) : null;
+  const closed = end ? end.t : clockEnd(tl, last);
+  return closed === null ? null : Math.max(closed, last);
+}
+
+/** The latest end that the game allows the round of `last`: its clock, its bomb, or the start of the next round. */
+function clockEnd(tl, last) {
+  const starts = roundStarts(tl.rounds);
+  const opening = starts.findLast((r) => r.t <= last);
+  if (!opening) return null;
+  // The freeze time has a row of its own: the round's clock is the row at its end.
+  const round = starts.find((r) => r.t > opening.t && Math.abs(r.t - opening.t - opening.seconds) < CLOCK_SLACK) ?? opening;
+  const next = starts.find((r) => r.t > last && r !== round)?.t ?? Infinity;
+  const bomb = (tl.bombs ?? []).findLast((b) => b.t >= opening.t && b.t <= last && BOMB_ROWS.has(b.kind));
+  const clock = !bomb ? round.t + round.seconds : bomb.kind === 'planted' ? bomb.t + C4_LONGEST : bomb.t;
+  return Math.min(clock, next);
 }
 
 /** The time of the last row of a timeline, records by their start. */

@@ -107,6 +107,8 @@ function* walk(buf, limit) {
       type, time, frame, offset: start, next: at + skip,
       data: type === FrameType.CONSOLE ? buf.subarray(at, at + 64) : null,
       ...(type === FrameType.EVENT ? { event: readEvent(buf, at) } : {}),
+      ...(type === FrameType.SOUND ? { sound: readSound(buf, at) } : {}),
+      ...(type === FrameType.WEAPON_ANIM ? { weaponAnim: { sequence: buf.readInt32LE(at), body: buf.readInt32LE(at + 4) } } : {}),
     };
     at += skip;
   }
@@ -128,6 +130,14 @@ function readEvent(buf, at) {
     args[name] = EVENT_INTS.has(name) ? buf.readInt32LE(o) : buf.readFloatLE(o);
   });
   return { index: buf.readInt32LE(at + 4), delay: buf.readFloatLE(at + 8), entity: args.entindex || null, args };
+}
+
+/** A sound that the recorder's client made itself: the own steps, which the server does not send to their player. */
+function readSound(buf, at) {
+  const length = buf.readUInt32LE(at + 4);
+  const end = at + 8 + length;
+  const text = buf.toString('latin1', at + 8, end);
+  return { channel: buf.readInt32LE(at), name: text.split('\0', 1)[0], volume: buf.readFloatLE(end), attenuation: buf.readFloatLE(end + 4) };
 }
 
 /** The recorder's own view from the fixed demo info: origin, angles and slot. */

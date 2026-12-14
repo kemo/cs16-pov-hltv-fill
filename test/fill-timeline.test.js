@@ -51,3 +51,11 @@ test('a body of CS 1.5 names no player: it is the open death of its side', () =>
   // A body with no open death of its side is nobody's.
   assert.deepEqual(buildTimeline(povDemo({ count: 6, extra: (i) => (i === 0 ? [newUserMsg(103, 'ClCorpse')] : i === 4 ? [corpse] : []) })).corpses, []);
 });
+
+test('a POV recording that starts with armour and no ArmorType does not say that the helmet is off', () => {
+  const battery = Buffer.from([104, 2, 100, 0]);
+  const armorType = Buffer.from([105, 1, 1]);
+  const extra = (i) => (i === 0 ? [newUserMsg(104, 'Battery'), newUserMsg(105, 'ArmorType')] : i === 2 ? [battery] : i === 4 ? [armorType] : []);
+  const rows = buildTimeline(povDemo({ count: 6, extra })).hud.filter((r) => r[2] === 'armor').map((r) => r.slice(3));
+  assert.deepEqual(rows, [[100, null], [100, 1]]);
+});

@@ -1,14 +1,18 @@
 // Turns a GoldSrc demo into a timeline: player tracks, game events and the camera cues that the demo carries.
 
 import { createHash } from 'node:crypto';
-import { FrameType, directoryOf, frames, readHeader } from './goldsrc/frames.js';
-import { DemoState, readBlock, withWeaponBits } from './goldsrc/messages.js';
+import { FrameType, frames, readHeader } from './goldsrc/frames.js';
+import { DemoDesync, DemoState, readBlock, withWeaponBits } from './goldsrc/messages.js';
 import { WorldTracker } from './world.js';
 import { smoothSpikes, withoutUnplaced } from './track.js';
 import { SnapshotClock } from './snapshot-clock.js';
+import { plantsOnce, withPlantedSpots } from './shared/bomb.js';
 import { CHAT_TITLES } from './shared/chat.js';
+import { WEAPON_IDS, readUser } from './shared/gs/usermsg.js';
 
 export const TIMELINE_VERSION = 9;
+/** What the builder reads from a demo: raise it with a change that a built timeline needs (the list: spec 02, the builder stamp). */
+export const BUILDER_REVISION = 1;
 // One ping per player at most this often.
 const PING_SECONDS = 5;
 // A step of the frame clock past this is a damaged time unless the next playback frame confirms it. The 11 local
@@ -18,8 +22,15 @@ const MAX_STEP = 300;
 const SEGMENT_GAP = 1;
 // Seconds that a timeline runs on after its last row (MARGIN of src/dead-air.js).
 const DATA_MARGIN = 1;
+// A demo that is damaged before this many kills holds no match to keep.
+const MATCH_KILLS = 5;
 // DRC_CMD_EVENT of the HLTV director: primary entity, secondary entity, flags (priority in the low 4 bits).
 const DRC_CMD_EVENT = 2;
+const DRC_CMD_STATUS = 8;
+// A view model has at most this many sequences (the longest, the M4A1, has 14): a larger number is no sequence.
+const MOST_VIEW_SEQUENCES = 20;
+// DRC_FLAG_FACEPLAYER: the second byte of a user message HLTV is a health and not a field of view.
+const HLTV_HEALTH = 1 << 7;
 // A sample's flag for the ducking hull (usehull 1), under the eleven bits of the pitch.
 const DUCKING = 1 << 3;
 const PITCH_SHIFT = 4;
@@ -41,14 +52,27 @@ const ROUND_ENDS = {
 // so the call alone marks the end there.
 const ROUND_END_CALLS = { '%!MRAD_terwin': 'T', '%!MRAD_ctwin': 'CT', '%!MRAD_rounddraw': null };
 
-/** The timeline of a demo, with the weapon index width that decodes (`withWeaponBits()`). */
+/**
+ * The timeline of a demo, with the weapon index width that decodes (`withWeaponBits()`). A demo with a damaged message
+ * gives the match before it (`source.cut`), where there is one.
+ */
 export function buildTimeline(buf, options = {}) {
-  return withWeaponBits((weaponBits) => buildOnce(buf, { ...options, weaponBits }));
+  try {
+    return withWeaponBits((weaponBits) => buildOnce(buf, { ...options, weaponBits }));
+  } catch (e) {
+    if (!(e instanceof DemoDesync)) throw e;
+    // The width that reads further is the right one.
+    const read = [6, 5].map((weaponBits) => buildOnce(buf, { ...options, weaponBits, upToDamage: true }));
+    const longest = read[0].source.cut >= read[1].source.cut ? read[0] : read[1];
+    if (longest.kills.length < MATCH_KILLS) throw e;
+    // `frameTimes` holds those of the last read.
+    return longest === read[1] ? longest : buildOnce(buf, { ...options, weaponBits: 6, upToDamage: true });
+  }
 }
 
 // `frameTimes` (an array) gets [frame offset, time] for each network frame: the time of its snapshot on the clock of
 // the samples, or the frame's own time where the snapshot has none (src/dem places the fill's samples by it).
-function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTimes = null } = {}) {
+function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTimes = null, upToDamage = false } = {}) {
   if (frameTimes) frameTimes.length = 0;
   const header = readHeader(buf);
   const state = new DemoState(header.netProtocol, { weaponBits });
@@ -96,6 +120,38 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
   const eyes = [];
   const radar = [];
   const fires = [];
+  // The health and the field of view that the game tells itself: of each player to a proxy (entity 0 is all), of the
+  // recorder to a POV demo.
+  const hp = [];
+  const fov = [];
+  // The rest of the recorder's own HUD in a POV demo: [t, recorder, kind, ...values] at each change (recorderHud()).
+  const hud = [];
+  const viewAnims = [];
+  // The helmet is null until an ArmorType tells it: a recording that starts after the buy has none.
+  const hudNow = { armor: 0, helmet: null };
+  // A dead recorder who watches a player gets that player's scope and weapon: what a packet tells of the recorder waits
+  // for its svc_clientdata, which says whether the recorder watches.
+  let ofRecorder = [];
+  const watches = () => (state.clientdata.iuser1 ?? 0) !== 0;
+  const recorderHud = (msg, data) => {
+    const m = readUser(msg, data);
+    if (!m) return;
+    const row = (kind, ...values) => {
+      const last = hud.findLast((r) => r[2] === kind);
+      if (kind !== 'fade' && last && last[1] === recorder && values.every((v, i) => v === last[3 + i])) return;
+      hud.push([round2(time), recorder, kind, ...values]);
+    };
+    if (msg === 'Battery' || msg === 'ArmorType') {
+      Object.assign(hudNow, msg === 'Battery' ? { armor: m.armor } : { helmet: m.helmet ? 1 : 0 });
+      row('armor', hudNow.armor, hudNow.helmet);
+    } else if (msg === 'CurWeapon' && m.active && m.clip >= 0 && WEAPON_IDS[m.id]) row('clip', WEAPON_IDS[m.id], m.clip);
+    else if (msg === 'Money') row('money', m.money);
+    else if (msg === 'ScreenFade') row('fade', round2(m.duration), round2(m.hold), m.flags, ...m.color, m.alpha);
+  };
+  const told = (rows, entity, value) => {
+    const last = rows.findLast((r) => r[1] === entity || r[1] === 0 || entity === 0);
+    if (!last || last[1] !== entity || last[2] !== value) rows.push([round2(time), entity, value]);
+  };
   const setSide = (entity, side, since = null) => {
     if (teams.get(entity) === side && teams.has(entity)) return;
     teams.set(entity, side);
@@ -112,6 +168,12 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
   let time = 0;
   let lastSample = -1;
   let clock = new SnapshotClock();
+  // The slow motions of an HLTV demo, and the speed of the demo before and after the frame that is read.
+  const slow = [];
+  // How many people watched the broadcast live.
+  const watching = [];
+  let scale = 1;
+  let nextScale = 1;
   let recorder = null;
   // The recorder's own place for the time that it watches another player (withOwnOrigin()).
   const ownPlace = { last: null };
@@ -123,14 +185,29 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
   const serverClock = [null, null];
 
   const name = (entity) => players.get(entity)?.name ?? null;
+  // The recorder's own steps: their place is the recorder's (0, 0, 0 in the row).
+  const ownSound = ({ channel, name: file, volume, attenuation }) => {
+    if (recorder === null || !/^[\w-]+(\/[\w.-]+)+\.wav$/.test(file)) return;
+    sounds.push([round2(time), soundId(file), recorder, 0, 0, 0, Math.round(Math.max(0, Math.min(1, volume)) * 255), Math.round(attenuation * 100), channel]);
+  };
 
   const on = {
+    // The sequences of the view model in the recorder's hands, from the client's own prediction or from the server.
+    weaponAnim({ sequence }) {
+      if (state.hltv || !playback || recorder === null || watches() || sequence < 0 || sequence > MOST_VIEW_SEQUENCES) return;
+      viewAnims.push([round2(time), recorder, sequence]);
+    },
+    timescale(rate) {
+      nextScale = rate > 0 ? rate : 1;
+      if (playback && nextScale !== (slow.at(-1)?.[1] ?? 1)) slow.push([round2(time), round2(nextScale)]);
+    },
     time(t) {
       if (!playback) return;
       serverClock[0] ??= round2(t);
       serverClock[1] = round2(t);
     },
     serverinfo(info) {
+      Object.assign(hudNow, { armor: 0, helmet: null });
       server = maskText(latin(info.hostName));
       map = info.mapName.replace(/^maps\//, '').replace(/\.bsp$/, '').toLowerCase();
       recorder = info.playerNum + 1;
@@ -225,6 +302,11 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
         Math.round((a.fparam1 ?? 0) * 100), Math.round((a.fparam2 ?? 0) * 100)]);
     },
     director(data) {
+      // The slots, the spectators and the proxies of the whole broadcast.
+      if (data[0] === DRC_CMD_STATUS && data.length >= 9 && playback) {
+        const count = data.readInt32LE(5);
+        if (watching.at(-1)?.[1] !== count && count >= 0) watching.push([round2(time), count]);
+      }
       if (data[0] !== DRC_CMD_EVENT || data.length < 9) return;
       cues.push([round2(time), data.readUInt16LE(1), data.readUInt16LE(3), data.readUInt32LE(5)]);
     },
@@ -312,6 +394,24 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
           }
           return;
         }
+        case 'HLTV':
+          // CBasePlayer::TakeDamage and UpdateClientData: the top bit marks a health.
+          if (state.hltv && playback && data.length >= 2) told(data[1] & HLTV_HEALTH ? hp : fov, data[0], data[1] & ~HLTV_HEALTH);
+          return;
+        case 'Health':
+          // Its own death is in the packet that makes it an observer (an observer has a health of 1).
+          if (!state.hltv && playback && recorder !== null) data[0] ? ofRecorder.push(() => told(hp, recorder, data[0])) : told(hp, recorder, 0);
+          return;
+        case 'SetFOV':
+          if (!state.hltv && playback && recorder !== null) ofRecorder.push(() => told(fov, recorder, data[0]));
+          return;
+        case 'Battery':
+        case 'ArmorType':
+        case 'CurWeapon':
+        case 'Money':
+        case 'ScreenFade':
+          if (!state.hltv && playback && recorder !== null) ofRecorder.push(() => recorderHud(msg, data));
+          return;
         case 'Radar':
           // A teammate's place, once a second while it moves (CBasePlayer::UpdateClientData): entity, x, y, z (x8).
           if (data.length >= 7) radar.push([round2(time), data[0], Math.round(data.readInt16LE(1) / 8), Math.round(data.readInt16LE(3) / 8), Math.round(data.readInt16LE(5) / 8)]);
@@ -337,9 +437,13 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
   let newSegment = false;
   let pending = null;
   const walkEnd = {};
+  // The byte of the frame whose messages do not decode.
+  let damagedAt = null;
   for (const frame of frames(buf, header, walkEnd)) {
     if (frame.type === FrameType.SECTION_START && sawPlayback) newSegment = true;
     if (frame.event && sawPlayback && !state.hltv) on.event(frame.event, state, true);
+    if (frame.sound && sawPlayback && !state.hltv) ownSound(frame.sound);
+    if (frame.weaponAnim && sawPlayback) on.weaponAnim(frame.weaponAnim);
     if (!frame.view) continue;
     // The loading section (type 0) runs on its own clock; only playback frames move the time.
     playback = frame.type === FrameType.NETWORK;
@@ -347,6 +451,7 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
       if (newSegment) {
         offset = time + SEGMENT_GAP - frame.time;
         clock = new SnapshotClock();
+        scale = nextScale = 1;
         newSegment = false;
       }
       const t = frame.time + offset;
@@ -360,7 +465,16 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
     }
     ended = time;
     state.sequence = frame.sequence;
-    readBlock(frame.data, state, on);
+    try {
+      readBlock(frame.data, state, on);
+    } catch (e) {
+      if (!upToDamage || !(e instanceof DemoDesync)) throw e;
+      damagedAt = frame.offset;
+      break;
+    }
+
+    if (!watches()) for (const tell of ofRecorder) tell();
+    ofRecorder = [];
 
     // One row per playback frame: an HLTV demo sends 10 to 30 a second and every one of them is a position the
     // demo really holds, so nothing is thrown away. Two frames inside one hundredth of a second (a POV demo of
@@ -371,7 +485,8 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
       frameTimes?.push([frame.offset, time]);
       continue;
     }
-    const at = clock.at(time, state.time);
+    const at = clock.at(time, state.time, scale);
+    scale = nextScale;
     frameTimes?.push([frame.offset, at ?? time]);
     if (at === null || round2(at) <= lastSample) continue;
     lastSample = round2(at);
@@ -424,7 +539,7 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
 
   // The frames after the last row hold no data (a hung server under a proxy that kept writing).
   const end = Math.min(ended, lastRowOf(samples, kills, rounds, bombs, scores, cues, views, chat, board, pings, sides, names,
-    attribRows, decals, skins, anims, kits, sounds, shots, radio, effects, corpses, sprays, radar, fires) + DATA_MARGIN);
+    attribRows, decals, skins, anims, kits, sounds, shots, radio, effects, corpses, sprays, radar, fires, hp, fov, hud, viewAnims) + DATA_MARGIN);
   world.finish(end);
 
   return {
@@ -440,8 +555,10 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
       deltaMisses: state.deltaMisses,
       // The stamp of the builder's source (builderStamp() of tools/lib/demos.js), given by the tool.
       ...(builder ? { builder } : {}),
-      // The byte where the frames stop short of a valid directory: a damaged frame length cut the match there.
-      ...(directoryOf(header, buf) !== null && walkEnd.at < header.directoryOffset ? { cut: walkEnd.at } : {}),
+      revision: BUILDER_REVISION,
+      // The byte where the match is cut: a damaged message or frame length, or a file that ends before its directory. An
+      // unfinished recording has a directory offset of 0, and its frames are whole.
+      ...(damagedAt !== null ? { cut: damagedAt } : walkEnd.at < header.directoryOffset ? { cut: walkEnd.at } : {}),
     },
     map,
     server,
@@ -455,9 +572,21 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
     samples: state.hltv ? smoothSpikes(samples) : withoutUnplaced(smoothSpikes(samples)),
     kills,
     rounds: withoutCallDuplicates(rounds),
-    bombs,
+    bombs: plantsOnce(bombs, rounds),
     scores,
     cues,
+    // The slow motions of the proxy: [t, speed] at each change.
+    ...(slow.length ? { slow } : {}),
+    // [t, spectators of the live broadcast] at each change.
+    ...(watching.length ? { watching } : {}),
+    // [t, entity (0: all), health] and [t, entity (0: all), field of view], where the demo tells them.
+    ...(hp.length ? { hp } : {}),
+    ...(fov.length ? { fov } : {}),
+    // [t, recorder, kind, ...values]: 'armor' (points, helmet 0 or 1), 'clip' (weapon key, rounds), 'money' (dollars),
+    // 'fade' (duration, hold, flags, r, g, b, alpha).
+    ...(hud.length ? { hud } : {}),
+    // [t, recorder, sequence of the v_ model in the hand]: each start of a sequence.
+    ...(viewAnims.length ? { viewAnims } : {}),
     views,
     // Spray logos: [t, entity of the player, x, y, z]. Each player's last one stays.
     sprays,
@@ -486,7 +615,7 @@ function buildOnce(buf, { file = null, weaponBits = 6, builder = null, frameTime
     // Thrown grenades: {kind: 'he'|'flash'|'smoke', owner, t0, burst, t1, x, y, path: [[t, x, y, z]]}.
     grenades: world.grenades,
     // The bomb on the ground: {kind: 'planted'|'dropped', t0, t1, x, y}.
-    bombSpots: world.bomb,
+    bombSpots: withPlantedSpots({ bombSpots: world.bomb, bombs: plantsOnce(bombs, rounds), rounds, sounds, soundNames, duration: round2(end) }),
     // Weapons on the ground: {item, t0, t1, x, y}.
     ground: world.ground,
     // The player model of each slot: [t, entity, name] (gign, terror...).

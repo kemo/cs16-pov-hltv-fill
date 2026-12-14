@@ -71,6 +71,9 @@ agree on 96.8% of the samples.
    another player in each). A referee or a spectator that sits on a side, and a slot that its player left, have
    none of these in a whole half and get no life. Fill version 5 has this rule; 22 of the 219 filled matches
    held such a slot and are built again, the others keep version 4 with the same samples.
+   A life ends at the player's kill, at the dead bit of the scoreboard or at its body: the bomb and a fall give no
+   death notice, and a demo can start after it. The recorder has no estimate but for a gap under 2 s between two of
+   its own rows (lost packets): the demo holds it wherever it has a body.
 3. **Known places.** The seen samples, then the hints of section 2 between them (a spray gives the floor nearest
    to the logo). A hint that no run reaches from
    the known place before it is another's and goes. A seen sample that no run joins to the places before it is a
@@ -112,8 +115,13 @@ cost for a seen place. Else a way left the set between two such hints and came b
 
 Nobody moves in the freeze of a round, and nobody moves while the demo holds no play for 30 s or more (a pause: the
 dead air that the import cuts, spec 02; a way that went on through it would be a leap once the pause is cut). When no way fits the time at the speed of a run, the search tries 1.3 and
-2 times that speed. Such a span is a way that the graph does not have (a jump over a gap or onto a box): where
-nothing stands between its two known places, the way is the straight line.
+2 times that speed. Such a span is a way that the graph does not have (a jump over a gap or onto a box, a door that
+the graph holds shut): where nothing stands between its two known places, the way is the straight line. Else
+`bridge.js` looks for the way over the smallest gap of the graph: the floors that a run reaches from the first place
+and the floors from which a run reaches the second one, joined where they lie nearest to each other (256 units at
+most, a unit of height counts three times: a ceiling is no way). A way of more than 2.5 times the distance is
+another way round and does not count. Where no gap joins them, the player waits at both ends and crosses in one run
+in the middle: a wall is crossed once and fast, not for the length of the span.
 
 ## 6. The routes of real players (`routes.js`)
 
@@ -296,6 +304,13 @@ The teammates and the faults that need no truth stay as they were (teammates on 
 91 to 90). The fill takes 11% longer. The enemies' median by map on the real pairs: de_nuke 57, de_clan1_mill
 83, de_dust2 96, de_inferno 97, de_aztec 126, de_cpl_mill 129, de_tuscan 151, de_train 156, de_prodigy 329.
 
+**Version 8 (2026-12-12).** The way over the smallest gap in place of a line through walls, a life that ends with the
+scoreboard or the body, and no estimate of the recorder (sections 4 and 5). On 4 HLTV demos with two recorders each
+the error stays (enemies' median 24, p90 372 to 373; teammates' 16 and 88 to 89), and the estimates in a wall go from
+1.2% to 0.8% (the real samples: 4.8%). On 4 real POV demos the long spans with no way are in a wall for 4% to 15% of
+their places (30% to 84% before), and a dead player has an estimate for 4 s in all (19 s before). On the 24 demos of
+version 7 the error is equal too, and the estimates in a wall go from 1.7% to 1.1% (the real samples: 5.5%).
+
 **The yaw** (8 HLTV demos, two recorders each; degrees between the estimate and the truth; a random yaw gives a
 median of 90 and 17% within 30 degrees):
 
@@ -387,7 +402,7 @@ Tried and dropped, with the measure of each:
 - A second try on the floors that ways lead to and from, where the walk graph has no way between the floors of the
   two known places (one of them is an island: the top of a box that only a jump reaches). It takes 60% of the long
   straight lines away, but the error is a little worse (enemies' p90 386 to 390, teammates' 80 to 82) and more
-  steps are too fast: where the graph has no way, the straight line is the better estimate.
+  steps are too fast. Version 8 has another form of it (section 5) that keeps the error.
 - The thrower of a grenade as a hint. A grenade in the recorder's set names its thrower (the `owner` of the
   entity), and its arc, read back to the hand over a floor, gives the place of a hidden thrower with a median
   error of 39 units where the flight before the set is 0.2 to 1 s long and the throw is 650 units a second or

@@ -11,19 +11,24 @@ import { lowerBound, tracksOf, windowsOf } from './rounds.js';
 import { fatPvs, holds, holdsAny, leafAt, pasOf, playerLeafs } from './vis.js';
 import { guidesFor, lookAt } from './routes.js';
 import { spawnPlan } from './spawns.js';
+import { bridgeOf, lengthsOf } from './bridge.js';
 import { findWay } from './way.js';
 
 export { ESTIMATE };
-export const FILL_VERSION = 7;
+export const FILL_VERSION = 8;
 
 // Seconds between two known places of a player above which the time between them is a span to fill.
 const MIN_GAP = 0.3;
+// Seconds without the recorder in its own demo from which it had no body.
+const OWN_GAP = 2;
 // Seconds between a hint and the next known place from which the rows between them get the player.
 const SHORT_GAP = 0.05;
 // Seconds at the ends of a span in which a seen place costs nothing: the player is on the edge of the set there.
 const GRACE = 0.4;
 // Units a second. A hint that needs more than this from the known place before it is not this player's.
 const HINT_SPEED = 330;
+// Seconds from a death within which its body and its row of the scoreboard come.
+const BODY_LATE = 10;
 // Units. A seen player within this of a spawn stands on it.
 const ON_SPAWN = 40;
 // Seconds after the first known place of a player in which its next known places help to choose its guide.
@@ -73,6 +78,8 @@ const APART = 1000;
 const SPEEDS = [1, 1.3, 2];
 // Units a second: the fastest that an estimated player goes where its time allows (a run is 250).
 const PACE = 255;
+// Seconds that a run through a wall takes at least, where no way joins two places.
+const CROSS = 1;
 // Units a second over which a part of a chain of ways takes time from the parts beside it. The walk graph makes a
 // way some percent longer than it is, so a part at the speed of a run stays as it is.
 const CHAIN_PACE = 290;
@@ -142,6 +149,15 @@ export function fillTimeline(timeline, level) {
         } else list.push(way.points);
         estimates.push({ entity, t0: round2(way.points[0].t), t1: round2(way.points.at(-1).t), kind: way.kind });
       };
+      if (life.own) {
+        // The demo holds its recorder wherever the recorder has a body: only a moment of lost packets is a gap.
+        const seen = known.filter((p) => p.kind === 'seen');
+        for (let i = 1; i < seen.length; i++) {
+          const gap = seen[i].t - seen[i - 1].t;
+          if (gap > MIN_GAP && gap < OWN_GAP && !seen[i].leap) add(seen[i - 1], seen[i], null, seen[i - 2], seen[i + 1]);
+        }
+        continue;
+      }
       if (!known.length) {
         if (life.fromSpawn) add(null, null, 'both');
         continue;
@@ -299,14 +315,6 @@ function context(timeline, level) {
   const windows = windowsOf(timeline, tracks);
   // A round with play: a kill in it. In a pause or a warm-up a player with no known place stays on its spawn.
   for (const win of windows) win.play = (timeline.kills ?? []).some((k) => k.t >= win.t0 && k.t < win.t1);
-  const byEntity = (rows, at = 1) => {
-    const out = new Map();
-    for (const row of rows ?? []) {
-      if (!out.has(row[at])) out.set(row[at], []);
-      out.get(row[at]).push(row);
-    }
-    return out;
-  };
   const sides = byEntity(timeline.sides);
   const attribs = byEntity(timeline.attribs);
   const lastRow = (rows, t) => {
@@ -331,7 +339,7 @@ function context(timeline, level) {
   const lag = lagOf(timeline, tracks, stepNames);
   for (const [t, entity, x, y, z] of timeline.radar ?? []) hint(entity, { t: t - lag, x, y, z, kind: 'radar' });
   for (const [t, entity, x, y, z, yaw] of timeline.fires ?? []) hint(entity, { t: t - lag, x, y, z, yaw: ((yaw % 3600) + 3600) % 3600, kind: 'fire' });
-  for (const [t, name, entity, x, y, z] of timeline.sounds ?? []) if (stepNames[name] && entity >= 1) hint(entity, { t: t - lag, x, y, z, kind: 'sound' });
+  for (const [t, name, entity, x, y, z] of timeline.sounds ?? []) if (stepNames[name] && entity >= 1 && (x || y || z)) hint(entity, { t: t - lag, x, y, z, kind: 'sound' });
   // A spray logo names its player, and the server sends it to every client. The player stands within reach of
   // it (128 units): the hint is the floor nearest to the logo, and `logo` keeps the place of the logo itself.
   for (const [t, entity, x, y, z] of timeline.sprays ?? []) {
@@ -341,7 +349,7 @@ function context(timeline, level) {
     if (node >= 0) hint(entity, { t: t - lag, x: nav.xyz[node * 3], y: nav.xyz[node * 3 + 1], z: nav.xyz[node * 3 + 2], kind: 'spray', logo: [x, y, z] });
   }
   for (const list of hints.values()) list.sort((p, q) => p.t - q.t);
-  const deaths = byEntity((timeline.kills ?? []).map((k) => [k.t, k.victim]));
+  const deaths = deathsOf(timeline);
   // A slot plays in a part of the match (a demo of a join: a slot can hold another player in each) when the demo
   // shows it alive there, names it in a kill or a shot, or holds it on the radar more than once (a living teammate
   // is there every second or two). A slot with a side and none of these in a whole part is no player: a referee
@@ -456,7 +464,7 @@ function context(timeline, level) {
   // Where the demo holds no play for a long time (a pause: the dead air that the import cuts), nobody moves. A
   // way that went on through it would be a leap once the pause is cut.
   const still = deadAir(timeline);
-  return { timeline, level, windows, tracks, entities, sideOf, leftAt, plays, onRadar, heardAt, lag, hints, deaths, corpses, seenAt, flagsOf, still };
+  return { timeline, level, windows, tracks, entities, sideOf, leftAt, plays, onRadar, heardAt, recorderAt, lag, hints, deaths, corpses, seenAt, flagsOf, still };
 }
 
 /**
@@ -466,7 +474,8 @@ function context(timeline, level) {
 export function lagOf(timeline, tracks, own) {
   const picks = [];
   for (const [t, name, entity, x, y] of timeline.sounds ?? []) {
-    if (!own[name] || entity < 1) continue;
+    // The own steps of the recorder have no place in their row.
+    if (!own[name] || entity < 1 || (!x && !y)) continue;
     const track = tracks.get(entity);
     if (!track) continue;
     const i = lowerBound(track, t);
@@ -536,7 +545,39 @@ function spawnsOf(ctx, livesOf) {
   }), breaks);
 }
 
-/** The life of a player in a window: {t0, t1, side, fromSpawn, died}; null when it has no side there or does not play. */
+/** Rows by the entity at `at`: Map(entity -> rows), each list in the order of `rows`. */
+function byEntity(rows, at = 1) {
+  const out = new Map();
+  for (const row of rows ?? []) {
+    if (!out.has(row[at])) out.set(row[at], []);
+    out.get(row[at]).push(row);
+  }
+  return out;
+}
+
+/**
+ * The deaths of each player: Map(entity -> [[t, entity]]) in order. The kill list names most of them. The bomb and a
+ * fall of the world give no notice, and a demo can start after it: the dead bit of the scoreboard and the body say it.
+ */
+function deathsOf(timeline) {
+  const rows = (timeline.kills ?? []).map((k) => [k.t, k.victim]);
+  const known = byEntity(rows);
+  const isNew = (t, entity) => !(known.get(entity) ?? []).some((d) => d[0] > t - BODY_LATE && d[0] < t + 1);
+  const dead = new Map();
+  for (const [t, entity, flags] of timeline.attribs ?? []) {
+    const now = (flags & 1) !== 0;
+    if (now && !dead.get(entity) && isNew(t, entity)) rows.push([t, entity]);
+    dead.set(entity, now);
+  }
+  // A body is late: it matches the deaths of the scoreboard too, or the body of a bomb victim that comes after the
+  // next round's start ends that round's life.
+  const all = byEntity(rows);
+  const isNewBody = (t, entity) => !(all.get(entity) ?? []).some((d) => d[0] > t - BODY_LATE && d[0] < t + 1);
+  for (const [t, entity] of timeline.corpses ?? []) if (entity >= 1 && isNewBody(t, entity)) rows.push([t, entity]);
+  return byEntity(rows.sort((a, b) => a[0] - b[0]));
+}
+
+/** The life of a player in a window: {t0, t1, side, fromSpawn, died, own (the recorder's)}; null when it has no side there or does not play. */
 function lifeOf(ctx, win, entity) {
   const side = ctx.sideOf(entity, win.t0 + 0.1) ?? ctx.sideOf(entity, win.t1 - 0.1);
   if (side !== 'T' && side !== 'CT') return null;
@@ -546,7 +587,7 @@ function lifeOf(ctx, win, entity) {
   // A player that leaves its side (a spectator, a disconnect) is gone from then.
   const left = ctx.leftAt(entity, side, win.t0 + 0.1, win.t1);
   const t1 = Math.min(death ? death[0] : win.t1, left ?? Infinity);
-  return { t0: win.t0, t1, side, fromSpawn: win.round && onStart, died: Boolean(death) && death[0] === t1 };
+  return { t0: win.t0, t1, side, fromSpawn: win.round && onStart, died: Boolean(death) && death[0] === t1, own: entity === ctx.recorderAt(win.t0 + 0.1) };
 }
 
 /** The known places of a player in a life, in order: its seen samples, then the hints between them. */
@@ -598,7 +639,7 @@ function wayOf(ctx, { entity, side, a, b, win, open, before, after, laters, unti
   let starts;
   if (a) {
     const node = floorOf(nav, a);
-    if (node < 0) return b ? straight(a, b) : null;
+    if (node < 0) return b ? unknownWay(nav, hull, a, b) : null;
     starts = [{ node, cost: 0 }];
   } else {
     // A free spawn of the side: one that no seen player stands on at the round's start.
@@ -619,7 +660,7 @@ function wayOf(ctx, { entity, side, a, b, win, open, before, after, laters, unti
     if (!starts.length) return null;
   }
   const end = b ? floorOf(nav, b) : -1;
-  if (b && end < 0) return a ? straight(a, b) : null;
+  if (b && end < 0) return a ? unknownWay(nav, hull, a, b) : null;
   const graceFrom = a?.kind === 'seen' ? t0 + GRACE : t0;
   const graceTo = b?.kind === 'seen' ? t1 - GRACE : t1;
   // A hint inside the recorder's set: the demo heard the player there and did not get it, so the set hides
@@ -679,7 +720,7 @@ function wayOf(ctx, { entity, side, a, b, win, open, before, after, laters, unti
   if (a && b && (!way || speed > 1) && clearLine(hull, a, b)) return straight(a, b);
   // No way from the planned spawn point (no floor of the walk graph leads from it in time): a free spawn, as before.
   if (!way && spawn) return wayOf(ctx, { entity, side, a, b, win, open, before, after, laters, until });
-  if (!way) return a && b ? straight(a, b) : null;
+  if (!way) return a && b ? unknownWay(nav, hull, a, b) : null;
 
   const points = way.steps.map(({ t, node }) => ({ t, x: nav.xyz[node * 3], y: nav.xyz[node * 3 + 1], z: nav.xyz[node * 3 + 2], yaw: null }));
   if (a) Object.assign(points[0], { x: a.x, y: a.y, z: a.z, yaw: a.yaw ?? null });
@@ -772,7 +813,28 @@ function clearLine(hull, a, b) {
   return false;
 }
 
-/** A span with no floor at one end: the straight line. */
+/**
+ * A span that the walk graph does not join. The straight line where nothing stands between; else the way over the
+ * smallest gap of the graph (bridge.js); else a wait at both ends and one run between them, so that a wall is
+ * crossed once and fast.
+ */
+function unknownWay(nav, hull, a, b) {
+  if (!hull || clearLine(hull, a, b)) return straight(a, b);
+  const steps = bridgeOf(nav, a, b);
+  const places = steps ?? [[a.x, a.y, a.z], [a.x, a.y, a.z], [b.x, b.y, b.z], [b.x, b.y, b.z]];
+  const [from, whole] = [a.t, b.t - a.t];
+  const run = Math.min(whole, Math.max(CROSS, Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / PACE));
+  const lengths = lengthsOf(places);
+  const times = steps ? lengths.map((d) => from + (whole * d) / Math.max(1, lengths.at(-1))) : [from, from + (whole - run) / 2, from + (whole + run) / 2, from + whole];
+  const points = places.map(([x, y, z], i) => ({ t: times[i], x, y, z, yaw: null }));
+  points[0].yaw = a.yaw ?? null;
+  points.at(-1).yaw = b.yaw ?? null;
+  if (steps) smooth(points, hull);
+  turn(points);
+  return { points, kind: steps ? 'bridge' : 'straight', speed: 1, straight: !steps, seen: 0 };
+}
+
+/** The straight line between two known places. */
 function straight(a, b) {
   const points = [{ t: a.t, x: a.x, y: a.y, z: a.z, yaw: a.yaw ?? null }, { t: b.t, x: b.x, y: b.y, z: b.z, yaw: b.yaw ?? null }];
   turn(points);
