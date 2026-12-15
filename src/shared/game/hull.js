@@ -164,6 +164,8 @@ function traceModel(h, model, hull, start, end, tr, passOut = false) {
   tr.fraction = 1;
   tr.allSolid = true;
   tr.startSolid = false;
+  // A start in a solid hits no plane (PM_PlayerTraceExt clears the trace): no normal of the trace before.
+  tr.normal[0] = tr.normal[1] = tr.normal[2] = 0;
   // A turned model (a rotating door, `rot` degrees about z): the trace turns back into the model's own space.
   const rot = model.rot ? (model.rot * Math.PI) / 180 : 0;
   const c = Math.cos(rot);
